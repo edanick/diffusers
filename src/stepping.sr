@@ -1,0 +1,205 @@
+mod export stepping;
+
+import * from math;
+
+import * from ndarray;
+
+import * from noise_schedule;
+
+import * from prediction;
+
+import * from integration;
+
+import { ArgumentException, ArgumentOutOfRangeException, LengthException } from exception;
+
+enum PosteriorVariance {
+    Small,
+    Large
+}
+
+public float64 posteriorVariance(NoiseSchedule schedule, int timestep, int previousTimestep) {
+    float64 signal = schedule.signalAt(timestep);
+    float64 previousSignal = 1.0;
+    if (previousTimestep >= 0) {
+        previousSignal = schedule.signalAt(previousTimestep);
+    }
+    float64 variance = (1.0 - previousSignal) / (1.0 - signal) * (1.0 - signal / previousSignal);
+    return math.max(variance, 1e-20);
+}
+
+public float64[] posteriorStep(float64[] sample, float64[] modelOutput, PredictionKind prediction, NoiseSchedule schedule, int timestep, int previousTimestep, PosteriorVariance variance, float64[] noise) {
+    requireSameLength(sample, modelOutput, "the sample and the model output");
+    float64 signal = schedule.signalAt(timestep);
+    float64 previousSignal = 1.0;
+    if (previousTimestep >= 0) {
+        previousSignal = schedule.signalAt(previousTimestep);
+    }
+    float64 noiseWeight = 1.0 - signal;
+    float64 previousNoiseWeight = 1.0 - previousSignal;
+    float64 currentAlpha = signal / previousSignal;
+    float64 currentBeta = 1.0 - currentAlpha;
+    float64[] predictedSample = toSamplePrediction(prediction, sample, modelOutput, math.sqrt(signal), math.sqrt(noiseWeight));
+    float64 sampleCoefficient = math.sqrt(previousSignal) * currentBeta / noiseWeight;
+    float64 stateCoefficient = math.sqrt(currentAlpha) * previousNoiseWeight / noiseWeight;
+    float64[] mean = addVectors(scaleVector(predictedSample, sampleCoefficient), scaleVector(sample, stateCoefficient));
+    if (timestep > 0) {
+        requireSameLength(sample, noise, "the sample and the noise draw");
+        float64 varianceValue = posteriorVariance(schedule, timestep, previousTimestep);
+        if (variance == PosteriorVariance.Large) {
+            varianceValue = currentBeta;
+        }
+        mean = addScaledVectors(mean, noise, math.sqrt(varianceValue));
+    }
+    return mean;
+}
+
+public float64[] implicitStep(float64[] sample, float64[] modelOutput, PredictionKind prediction, NoiseSchedule schedule, int timestep, int previousTimestep, float64 noiseLevel, float64[] noise) {
+    requireSameLength(sample, modelOutput, "the sample and the model output");
+    if (noiseLevel < 0.0) {
+        throw new ArgumentException("the noise level must not be negative");
+    }
+    float64 signal = schedule.signalAt(timestep);
+    float64 previousSignal = 1.0;
+    if (previousTimestep >= 0) {
+        previousSignal = schedule.signalAt(previousTimestep);
+    }
+    float64 signalWeight = math.sqrt(signal);
+    float64 noiseSpread = math.sqrt(1.0 - signal);
+    float64[] predictedSample = toSamplePrediction(prediction, sample, modelOutput, signalWeight, noiseSpread);
+    float64[] predictedNoise = toNoisePrediction(prediction, sample, modelOutput, signalWeight, noiseSpread);
+    float64 variance = (1.0 - previousSignal) / (1.0 - signal) * (1.0 - signal / previousSignal);
+    float64 deviation = noiseLevel * math.sqrt(math.max(variance, 0.0));
+    float64 directionWeight = math.sqrt(math.max(1.0 - previousSignal - deviation * deviation, 0.0));
+    float64[] previous = addVectors(scaleVector(predictedSample, math.sqrt(previousSignal)), scaleVector(predictedNoise, directionWeight));
+    if (noiseLevel > 0.0) {
+        requireSameLength(sample, noise, "the sample and the noise draw");
+        previous = addScaledVectors(previous, noise, deviation);
+    }
+    return previous;
+}
+
+public float64[] scaleSigmaInput(float64[] sample, PredictionKind prediction, float64 sigma) {
+    if (prediction == PredictionKind.Velocity) {
+        return sample;
+    }
+    return scaleVector(sample, 1.0 / math.sqrt(sigma * sigma + 1.0));
+}
+
+public float64[] sigmaDenoisedSample(float64[] sample, float64[] modelOutput, PredictionKind prediction, float64 sigma) {
+    requireSameLength(sample, modelOutput, "the sample and the model output");
+    if (prediction == PredictionKind.Sample) {
+        return modelOutput;
+    }
+    if (prediction == PredictionKind.Velocity) {
+        float64 spread = math.sqrt(sigma * sigma + 1.0);
+        return addScaledVectors(scaleVector(sample, 1.0 / (sigma * sigma + 1.0)), modelOutput, -sigma / spread);
+    }
+    return subtractVectors(sample, scaleVector(modelOutput, sigma));
+}
+
+public float64[] sigmaDerivative(float64[] sample, float64[] modelOutput, PredictionKind prediction, float64 sigma) {
+    requirePositiveSigma(sigma);
+    float64[] denoised = sigmaDenoisedSample(sample, modelOutput, prediction, sigma);
+    return scaleVector(subtractVectors(sample, denoised), 1.0 / sigma);
+}
+
+public float64[] sigmaEulerStep(float64[] sample, float64[] modelOutput, PredictionKind prediction, float64 sigma, float64 nextSigma) {
+    float64[] derivative = sigmaDerivative(sample, modelOutput, prediction, sigma);
+    return eulerStep(sample, derivative, nextSigma - sigma);
+}
+
+public float64[] sigmaAncestralStep(float64[] sample, float64[] modelOutput, PredictionKind prediction, float64 sigma, float64 nextSigma, float64[] noise) {
+    requirePositiveSigma(sigma);
+    if (nextSigma < 0.0 || nextSigma > sigma) {
+        throw new ArgumentOutOfRangeException("the next noise level must lie between zero and the current one");
+    }
+    float64 ratio = nextSigma / sigma;
+    float64 sigmaUp = nextSigma * math.sqrt(math.max(1.0 - ratio * ratio, 0.0));
+    float64 sigmaDown = math.sqrt(math.max(nextSigma * nextSigma - sigmaUp * sigmaUp, 0.0));
+    float64[] derivative = sigmaDerivative(sample, modelOutput, prediction, sigma);
+    float64[] previous = eulerStep(sample, derivative, sigmaDown - sigma);
+    if (sigmaUp > 0.0) {
+        requireSameLength(sample, noise, "the sample and the noise draw");
+        previous = addScaledVectors(previous, noise, sigmaUp);
+    }
+    return previous;
+}
+
+public float64[] sigmaHeunStep(float64[] sample, float64[] modelOutputAtStart, float64[] modelOutputAtEnd, PredictionKind prediction, float64 sigma, float64 nextSigma) {
+    if (nextSigma <= 0.0) {
+        return sigmaEulerStep(sample, modelOutputAtStart, prediction, sigma, nextSigma);
+    }
+    float64[] atStart = sigmaDerivative(sample, modelOutputAtStart, prediction, sigma);
+    float64[] atEnd = sigmaDerivative(sample, modelOutputAtEnd, prediction, nextSigma);
+    return heunStep(sample, atStart, atEnd, nextSigma - sigma);
+}
+
+public float64[] multistepCoefficients(float64[] sigmaHistory, float64 nextSigma, int order) {
+    if (order < 1 || order > 4) {
+        throw new ArgumentOutOfRangeException("the multistep order must lie between one and four");
+    }
+    if (sigmaHistory.length < order) {
+        throw new LengthException("the noise-level history: " + sigmaHistory.length + " entries for order " + order);
+    }
+    if (order > 1) {
+        bool ascending = sigmaHistory[1] > sigmaHistory[0];
+        for (int index = 1; index < order; index++) {
+            if (ascending && sigmaHistory[index] <= sigmaHistory[index - 1]) {
+                throw new ArgumentException("the noise-level history must be strictly monotonic");
+            }
+            if (!ascending && sigmaHistory[index] >= sigmaHistory[index - 1]) {
+                throw new ArgumentException("the noise-level history must be strictly monotonic");
+            }
+        }
+    }
+    float64 startSigma = sigmaHistory[0];
+    int intervals = 64;
+    float64 width = (nextSigma - startSigma) / float64(intervals);
+    float64[] coefficients = [];
+    for (int current = 0; current < order; current++) {
+        float64 total = 0.0;
+        for (int point = 0; point <= intervals; point++) {
+            float64 tau = startSigma + float64(point) * width;
+            float64 basis = 1.0;
+            for (int other = 0; other < order; other++) {
+                if (other != current) {
+                    basis *= (tau - sigmaHistory[other]) / (sigmaHistory[current] - sigmaHistory[other]);
+                }
+            }
+            float64 weight = 2.0;
+            if (point == 0 || point == intervals) {
+                weight = 1.0;
+            } else if (point % 2 == 1) {
+                weight = 4.0;
+            }
+            total += weight * basis;
+        }
+        coefficients.add(total * width / 3.0);
+    }
+    return coefficients;
+}
+
+public float64[] sigmaMultistepStep(float64[] sample, float64[][] derivatives, float64[] sigmaHistory, float64 nextSigma, int order) {
+    int available = derivatives.length;
+    if (sigmaHistory.length < available) {
+        available = sigmaHistory.length;
+    }
+    if (order < available) {
+        available = order;
+    }
+    if (available < 1) {
+        throw new ArgumentException("the multistep step needs at least one stored derivative");
+    }
+    float64[] coefficients = multistepCoefficients(sigmaHistory, nextSigma, available);
+    float64[] previous = sample;
+    for (int index = 0; index < available; index++) {
+        previous = addScaledVectors(previous, derivatives[index], coefficients[index]);
+    }
+    return previous;
+}
+
+private void requirePositiveSigma(float64 sigma) {
+    if (sigma <= 0.0) {
+        throw new ArgumentException("the noise level must be positive");
+    }
+}

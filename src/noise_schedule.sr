@@ -1,0 +1,171 @@
+mod export noise_schedule;
+
+import * from math;
+
+import * from ndarray;
+
+import { ArgumentException, ArgumentOutOfRangeException } from exception;
+
+enum NoiseScheduleKind {
+    Linear,
+    ScaledLinear,
+    SquaredCosine,
+    Sigmoid,
+    Custom
+}
+
+public class NoiseSchedule {
+    private prop NoiseScheduleKind scheduleKind;
+    private prop float64[] noiseWeights;
+    private prop float64[] cumulativeSignal;
+
+    construct(NoiseScheduleKind scheduleKind, float64[] noiseWeights) {
+        this.scheduleKind = scheduleKind;
+        this.noiseWeights = noiseWeights;
+        float64[] cumulative = [];
+        float64 product = 1.0;
+        for (int index = 0; index < noiseWeights.length; index++) {
+            product *= 1.0 - noiseWeights[index];
+            cumulative.add(product);
+        }
+        this.cumulativeSignal = cumulative;
+    }
+
+    public static NoiseSchedule linear(int stepCount, float64 betaStart, float64 betaEnd) {
+        requireBetaRange(stepCount, betaStart, betaEnd);
+        float64[] weights = [];
+        for (int index = 0; index < stepCount; index++) {
+            float64 position = 0.0;
+            if (stepCount > 1) {
+                position = float64(index) / float64(stepCount - 1);
+            }
+            weights.add(betaStart + position * (betaEnd - betaStart));
+        }
+        return new NoiseSchedule(NoiseScheduleKind.Linear, weights);
+    }
+
+    public static NoiseSchedule scaledLinear(int stepCount, float64 betaStart, float64 betaEnd) {
+        requireBetaRange(stepCount, betaStart, betaEnd);
+        float64 lowerRoot = math.sqrt(betaStart);
+        float64 upperRoot = math.sqrt(betaEnd);
+        float64[] weights = [];
+        for (int index = 0; index < stepCount; index++) {
+            float64 position = 0.0;
+            if (stepCount > 1) {
+                position = float64(index) / float64(stepCount - 1);
+            }
+            float64 root = lowerRoot + position * (upperRoot - lowerRoot);
+            weights.add(root * root);
+        }
+        return new NoiseSchedule(NoiseScheduleKind.ScaledLinear, weights);
+    }
+
+    public static NoiseSchedule squaredCosine(int stepCount) {
+        if (stepCount <= 0) {
+            throw new ArgumentOutOfRangeException("the schedule needs at least one step");
+        }
+        float64[] weights = [];
+        for (int index = 0; index < stepCount; index++) {
+            float64 start = float64(index) / float64(stepCount);
+            float64 end = float64(index + 1) / float64(stepCount);
+            float64 ratio = cosineSignal(end) / cosineSignal(start);
+            float64 weight = 1.0 - ratio;
+            if (weight > 0.999) {
+                weight = 0.999;
+            }
+            weights.add(weight);
+        }
+        return new NoiseSchedule(NoiseScheduleKind.SquaredCosine, weights);
+    }
+
+    public static NoiseSchedule sigmoid(int stepCount, float64 betaStart, float64 betaEnd) {
+        requireBetaRange(stepCount, betaStart, betaEnd);
+        float64[] weights = [];
+        for (int index = 0; index < stepCount; index++) {
+            float64 position = 0.0;
+            if (stepCount > 1) {
+                position = float64(index) / float64(stepCount - 1);
+            }
+            float64 argument = -6.0 + position * 12.0;
+            float64 shape = 1.0 / (1.0 + math.exp(-argument));
+            weights.add(shape * (betaEnd - betaStart) + betaStart);
+        }
+        return new NoiseSchedule(NoiseScheduleKind.Sigmoid, weights);
+    }
+
+    public static NoiseSchedule fromNoiseWeights(float64[] noiseWeights) {
+        if (noiseWeights.length == 0) {
+            throw new ArgumentException("the schedule needs at least one noise weight");
+        }
+        for (int index = 0; index < noiseWeights.length; index++) {
+            if (noiseWeights[index] <= 0.0 || noiseWeights[index] >= 1.0) {
+                throw new ArgumentOutOfRangeException("every noise weight must lie strictly between zero and one");
+            }
+        }
+        return new NoiseSchedule(NoiseScheduleKind.Custom, noiseWeights);
+    }
+
+    public NoiseScheduleKind kind() {
+        return this.scheduleKind;
+    }
+
+    public int stepCount() {
+        return this.noiseWeights.length;
+    }
+
+    public float64 noiseWeightAt(int timestep) {
+        this.requireTimestep(timestep);
+        return this.noiseWeights[timestep];
+    }
+
+    public float64 signalAt(int timestep) {
+        this.requireTimestep(timestep);
+        return this.cumulativeSignal[timestep];
+    }
+
+    public float64 signalWeightAt(int timestep) {
+        return math.sqrt(this.signalAt(timestep));
+    }
+
+    public float64 noiseSpreadAt(int timestep) {
+        return math.sqrt(1.0 - this.signalAt(timestep));
+    }
+
+    public float64 signalToNoiseRatioAt(int timestep) {
+        float64 signal = this.signalAt(timestep);
+        return signal / (1.0 - signal);
+    }
+
+    public float64 sigmaAt(int timestep) {
+        float64 signal = this.signalAt(timestep);
+        return math.sqrt((1.0 - signal) / signal);
+    }
+
+    public float64[] addNoise(float64[] sample, float64[] noise, int timestep) {
+        requireSameLength(sample, noise, "the sample and the noise");
+        float64 signalWeight = this.signalWeightAt(timestep);
+        float64 noiseSpread = this.noiseSpreadAt(timestep);
+        return addVectors(scaleVector(sample, signalWeight), scaleVector(noise, noiseSpread));
+    }
+
+    private void requireTimestep(int timestep) {
+        if (timestep < 0 || timestep >= this.noiseWeights.length) {
+            throw new ArgumentOutOfRangeException("the timestep lies outside the schedule: " + timestep);
+        }
+    }
+}
+
+private float64 cosineSignal(float64 time) {
+    float64 angle = (time + 0.008) / 1.008 * math.pi / 2.0;
+    float64 cosine = math.cos(angle);
+    return cosine * cosine;
+}
+
+private void requireBetaRange(int stepCount, float64 betaStart, float64 betaEnd) {
+    if (stepCount <= 0) {
+        throw new ArgumentOutOfRangeException("the schedule needs at least one step");
+    }
+    if (betaStart <= 0.0 || betaEnd <= betaStart || betaEnd >= 1.0) {
+        throw new ArgumentOutOfRangeException("the beta range must grow and lie strictly between zero and one");
+    }
+}

@@ -1,0 +1,64 @@
+mod export prediction;
+
+import * from ndarray;
+
+import { ArgumentException } from exception;
+
+enum PredictionKind {
+    Noise,
+    Sample,
+    Velocity
+}
+
+public float64[] sampleFromNoise(float64[] state, float64[] predictedNoise, float64 signalWeight, float64 noiseSpread) {
+    requireSameLength(state, predictedNoise, "the state and the predicted noise");
+    requirePositiveWeight(signalWeight, "the sample from noise is undefined where the signal weight vanishes");
+    return scaleVector(subtractVectors(state, scaleVector(predictedNoise, noiseSpread)), 1.0 / signalWeight);
+}
+
+public float64[] noiseFromSample(float64[] state, float64[] predictedSample, float64 signalWeight, float64 noiseSpread) {
+    requireSameLength(state, predictedSample, "the state and the predicted sample");
+    requirePositiveWeight(noiseSpread, "the noise from a sample is undefined where the noise spread vanishes");
+    return scaleVector(subtractVectors(state, scaleVector(predictedSample, signalWeight)), 1.0 / noiseSpread);
+}
+
+public float64[] sampleFromVelocity(float64[] state, float64[] predictedVelocity, float64 signalWeight, float64 noiseSpread) {
+    requireSameLength(state, predictedVelocity, "the state and the predicted velocity");
+    return addScaledVectors(scaleVector(state, signalWeight), predictedVelocity, -noiseSpread);
+}
+
+public float64[] noiseFromVelocity(float64[] state, float64[] predictedVelocity, float64 signalWeight, float64 noiseSpread) {
+    requireSameLength(state, predictedVelocity, "the state and the predicted velocity");
+    return addScaledVectors(scaleVector(predictedVelocity, signalWeight), state, noiseSpread);
+}
+
+public float64[] velocityTarget(float64[] sample, float64[] noise, float64 signalWeight, float64 noiseSpread) {
+    requireSameLength(sample, noise, "the sample and the noise");
+    return addScaledVectors(scaleVector(noise, signalWeight), sample, -noiseSpread);
+}
+
+public float64[] toSamplePrediction(PredictionKind kind, float64[] state, float64[] modelOutput, float64 signalWeight, float64 noiseSpread) {
+    if (kind == PredictionKind.Sample) {
+        return modelOutput;
+    }
+    if (kind == PredictionKind.Velocity) {
+        return sampleFromVelocity(state, modelOutput, signalWeight, noiseSpread);
+    }
+    return sampleFromNoise(state, modelOutput, signalWeight, noiseSpread);
+}
+
+public float64[] toNoisePrediction(PredictionKind kind, float64[] state, float64[] modelOutput, float64 signalWeight, float64 noiseSpread) {
+    if (kind == PredictionKind.Sample) {
+        return noiseFromSample(state, modelOutput, signalWeight, noiseSpread);
+    }
+    if (kind == PredictionKind.Velocity) {
+        return noiseFromVelocity(state, modelOutput, signalWeight, noiseSpread);
+    }
+    return modelOutput;
+}
+
+private void requirePositiveWeight(float64 weight, string description) {
+    if (weight <= 0.0) {
+        throw new ArgumentException(description);
+    }
+}

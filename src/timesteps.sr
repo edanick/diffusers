@@ -1,0 +1,188 @@
+mod export timesteps;
+
+import * from math;
+
+import * from noise_schedule;
+
+import { ArgumentOutOfRangeException } from exception;
+
+public class StepGrid {
+    public prop int[] timesteps;
+    public prop int stepRatio;
+
+    construct(int[] timesteps, int stepRatio) {
+        this.timesteps = timesteps;
+        this.stepRatio = stepRatio;
+    }
+
+    public static StepGrid linspace(NoiseSchedule schedule, int inferenceSteps) {
+        requireGridSize(schedule, inferenceSteps);
+        int total = schedule.stepCount();
+        int[] timesteps = [];
+        for (int index = 0; index < inferenceSteps; index++) {
+            float64 position = 0.0;
+            if (inferenceSteps > 1) {
+                position = float64(inferenceSteps - 1 - index) / float64(inferenceSteps - 1);
+            }
+            timesteps.add(int(math.round(position * float64(total - 1))));
+        }
+        return new StepGrid(timesteps, total / inferenceSteps);
+    }
+
+    public static StepGrid leading(NoiseSchedule schedule, int inferenceSteps) {
+        requireGridSize(schedule, inferenceSteps);
+        int total = schedule.stepCount();
+        int ratio = total / inferenceSteps;
+        int[] timesteps = [];
+        for (int index = 0; index < inferenceSteps; index++) {
+            timesteps.add((inferenceSteps - 1 - index) * ratio);
+        }
+        return new StepGrid(timesteps, ratio);
+    }
+
+    public static StepGrid trailing(NoiseSchedule schedule, int inferenceSteps) {
+        requireGridSize(schedule, inferenceSteps);
+        int total = schedule.stepCount();
+        float64 ratio = float64(total) / float64(inferenceSteps);
+        int[] timesteps = [];
+        for (int index = 0; index < inferenceSteps; index++) {
+            timesteps.add(int(math.round(float64(total) - float64(index) * ratio)) - 1);
+        }
+        return new StepGrid(timesteps, total / inferenceSteps);
+    }
+
+    public int previousTimestep(int index) {
+        if (index < 0 || index >= this.timesteps.length) {
+            throw new ArgumentOutOfRangeException("the grid index lies outside the grid: " + index);
+        }
+        if (index + 1 < this.timesteps.length) {
+            return this.timesteps[index + 1];
+        }
+        return this.timesteps[index] - this.stepRatio;
+    }
+}
+
+public class SigmaGrid {
+    public prop float64[] sigmas;
+    public prop float64[] timesteps;
+
+    construct(float64[] sigmas, float64[] timesteps) {
+        this.sigmas = sigmas;
+        this.timesteps = timesteps;
+    }
+
+    public static SigmaGrid linear(NoiseSchedule schedule, int inferenceSteps) {
+        requireGridSize(schedule, inferenceSteps);
+        int total = schedule.stepCount();
+        float64[] sigmas = [];
+        float64[] timesteps = [];
+        for (int index = 0; index < inferenceSteps; index++) {
+            float64 position = 0.0;
+            if (inferenceSteps > 1) {
+                position = float64(inferenceSteps - 1 - index) / float64(inferenceSteps - 1);
+            }
+            float64 timestep = position * float64(total - 1);
+            timesteps.add(timestep);
+            sigmas.add(interpolatedSigma(schedule, timestep));
+        }
+        sigmas.add(0.0);
+        return new SigmaGrid(sigmas, timesteps);
+    }
+
+    public static SigmaGrid logarithmic(NoiseSchedule schedule, int inferenceSteps) {
+        requireGridSize(schedule, inferenceSteps);
+        int total = schedule.stepCount();
+        float64 upperLog = math.ln(schedule.sigmaAt(total - 1));
+        float64 lowerLog = math.ln(schedule.sigmaAt(0));
+        float64[] sigmas = [];
+        float64[] timesteps = [];
+        for (int index = 0; index < inferenceSteps; index++) {
+            float64 position = 0.0;
+            if (inferenceSteps > 1) {
+                position = float64(index) / float64(inferenceSteps - 1);
+            }
+            float64 sigma = math.exp(upperLog + position * (lowerLog - upperLog));
+            sigmas.add(sigma);
+            timesteps.add(timestepForSigma(schedule, sigma));
+        }
+        sigmas.add(0.0);
+        return new SigmaGrid(sigmas, timesteps);
+    }
+
+    public static SigmaGrid powerSpaced(NoiseSchedule schedule, int inferenceSteps, float64 power) {
+        requireGridSize(schedule, inferenceSteps);
+        if (power <= 0.0) {
+            throw new ArgumentOutOfRangeException("the spacing power must be positive");
+        }
+        int total = schedule.stepCount();
+        float64 upperRoot = math.pow(schedule.sigmaAt(total - 1), 1.0 / power);
+        float64 lowerRoot = math.pow(schedule.sigmaAt(0), 1.0 / power);
+        float64[] sigmas = [];
+        float64[] timesteps = [];
+        for (int index = 0; index < inferenceSteps; index++) {
+            float64 position = 0.0;
+            if (inferenceSteps > 1) {
+                position = float64(index) / float64(inferenceSteps - 1);
+            }
+            float64 sigma = math.pow(upperRoot + position * (lowerRoot - upperRoot), power);
+            sigmas.add(sigma);
+            timesteps.add(timestepForSigma(schedule, sigma));
+        }
+        sigmas.add(0.0);
+        return new SigmaGrid(sigmas, timesteps);
+    }
+}
+
+public float64 interpolatedSigma(NoiseSchedule schedule, float64 timestep) {
+    int total = schedule.stepCount();
+    float64 clamped = timestep;
+    if (clamped < 0.0) {
+        clamped = 0.0;
+    }
+    if (clamped > float64(total - 1)) {
+        clamped = float64(total - 1);
+    }
+    int low = int(math.floor(clamped));
+    if (low >= total - 1) {
+        return schedule.sigmaAt(total - 1);
+    }
+    float64 fraction = clamped - float64(low);
+    float64 lower = schedule.sigmaAt(low);
+    return lower + fraction * (schedule.sigmaAt(low + 1) - lower);
+}
+
+public float64 timestepForSigma(NoiseSchedule schedule, float64 sigma) {
+    int total = schedule.stepCount();
+    if (total == 1) {
+        return 0.0;
+    }
+    float64 logSigma = math.ln(math.max(sigma, 1e-10));
+    int low = 0;
+    for (int index = 0; index < total; index++) {
+        if (math.ln(schedule.sigmaAt(index)) <= logSigma) {
+            low = index;
+        }
+    }
+    if (low > total - 2) {
+        low = total - 2;
+    }
+    float64 lowerLog = math.ln(schedule.sigmaAt(low));
+    float64 upperLog = math.ln(schedule.sigmaAt(low + 1));
+    float64 weight = (logSigma - lowerLog) / (upperLog - lowerLog);
+    if (weight < 0.0) {
+        weight = 0.0;
+    }
+    if (weight > 1.0) {
+        weight = 1.0;
+    }
+    return float64(low) + weight;
+}
+
+private void requireGridSize(NoiseSchedule schedule, int inferenceSteps) {
+    if (inferenceSteps <= 0) {
+        throw new ArgumentOutOfRangeException("the grid needs at least one step");
+    }
+    if (inferenceSteps > schedule.stepCount()) {
+        throw new ArgumentOutOfRangeException("the grid cannot hold more steps than the schedule");
+    }
+}

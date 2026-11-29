@@ -1,0 +1,17 @@
+{
+    name: "diffusers",
+    version: "0.1.0",
+    description: "Diffusion noise schedules, prediction conversions, timestep and sigma grids, and denoising steppers",
+    author: "Silver",
+    copyright: "Copyright 2026",
+    type: "quicksilver",
+    entry: "src/stepping.sr",
+    sources: [
+        "src"
+    ],
+    imports: [
+        "deps/ndarray.qs",
+        "deps/flow_matching.qs"
+    ],
+    output: "diffusers.qs"
+}

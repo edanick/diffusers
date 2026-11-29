@@ -1,0 +1,17 @@
+{
+    name: "diffusers_checks",
+    version: "0.1.0",
+    description: "Checks for the diffusers bundle",
+    author: "Silver",
+    copyright: "Copyright 2026",
+    entry: "tests/diffusers_checks.sr",
+    sources: [
+        "tests/diffusers_checks.sr"
+    ],
+    imports: [
+        "deps/ndarray.qs",
+        "deps/flow_matching.qs",
+        "diffusers.qs"
+    ],
+    output: "tests/output/diffusers_checks.exe"
+}

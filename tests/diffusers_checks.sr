@@ -1,0 +1,27 @@
+import * from math;
+import * from ndarray;
+import * from noise_schedule;
+import * from prediction;
+import * from timesteps;
+import * from stepping;
+
+void main() {
+    NoiseSchedule schedule = NoiseSchedule.scaledLinear(1000, 0.00085, 0.012);
+    SigmaGrid grid = SigmaGrid.powerSpaced(schedule, 20, 7.0);
+    if (grid.sigmas.length != 21) {
+        printline("FAIL sigma grid length: " + grid.sigmas.length);
+        return;
+    }
+    if (grid.sigmas[20] != 0.0) {
+        printline("FAIL terminal sigma not zero");
+        return;
+    }
+    float64[] sample = [1.0, -0.5, 0.25, 0.75];
+    float64[] eps = [0.1, -0.2, 0.05, 0.3];
+    float64[] next = sigmaEulerStep(sample, eps, PredictionKind.Noise, grid.sigmas[0], grid.sigmas[1]);
+    if (next.length != 4) {
+        printline("FAIL euler step length");
+        return;
+    }
+    printline("diffusers_checks OK sigma0=" + grid.sigmas[0] + " next0=" + next[0]);
+}
