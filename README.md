@@ -1,4 +1,4 @@
-# diffusers
+# Diffusers
 
 Noise schedules, prediction-space transforms, timestep and sigma grids, and
 denoising steppers for diffusion models.
@@ -16,6 +16,6 @@ denoising steppers for diffusion models.
 ## Build and test
 
 ```powershell
-& "E:\silver\silverc-rs\target\release\silverc.exe" "E:\silver\artificial\diffusers\diffusers.srp"
-& "E:\silver\silverc-rs\target\release\silverc.exe" "E:\silver\artificial\diffusers\diffusers_checks.srp"
+silverc diffusers.srp
+silverc diffusers_checks.srp
 ```
